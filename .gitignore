@@ -1,0 +1,86 @@
+# ============================================
+# Python Bytecode & Cache
+# ============================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# ============================================
+# Virtual Environments
+# ============================================
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# ============================================
+# Media & Audio / Video Files
+# ============================================
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.ogg
+*.flac
+*.wma
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+
+# ============================================
+# Generated Transcripts & Subtitles
+# ============================================
+*_pause_transcript.txt
+*.srt
+test_voiceover*
+
+# ============================================
+# AI Model Caches & Checkpoints
+# ============================================
+.cache/
+models/
+*.bin
+*.onnx
+
+# ============================================
+# Build, Distribution & Packaging
+# ============================================
+build/
+dist/
+*.egg-info/
+*.spec
+
+# ============================================
+# IDEs & Editor Configuration
+# ============================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-workspace
+*.sublime-project
+
+# ============================================
+# Operating System Files & Shortcuts
+# ============================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+*.lnk
+
+# ============================================
+# Log files
+# ============================================
+*.log
