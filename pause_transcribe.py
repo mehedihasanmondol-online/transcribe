@@ -1,13 +1,14 @@
 """
 Pause-based Voiceover Transcription Tool
 Splits transcription based on natural voiceover pauses and punctuation breaks (. , ! ?)
-Outputs both continuous timestamped format (00:00–00:04 | Text) and standard SRT / TXT.
+Outputs custom format (00:00–00:04 | Text), standard SRT, and Interactive HTML5 Sync Previewer.
 """
 
 import sys
 import os
 import argparse
 from datetime import timedelta
+from preview_generator import generate_interactive_preview
 
 
 def format_timestamp_short(seconds: float) -> str:
@@ -101,18 +102,21 @@ def transcribe_by_pause(
     # 1. Group words into raw pause segments
     raw_segments = []
     current_segment_words = []
+    current_segment_word_objs = []
     current_start = all_words[0]["start"]
     punctuation_marks = (",", ".", "!", "?", ";", ":", "-", "—")
 
     for i, w in enumerate(all_words):
         current_segment_words.append(w["word"])
+        current_segment_word_objs.append(w)
         is_last_word = (i == len(all_words) - 1)
 
         if is_last_word:
             raw_segments.append({
                 "start": current_start,
                 "end": w["end"],
-                "text": " ".join(current_segment_words)
+                "text": " ".join(current_segment_words),
+                "words": list(current_segment_word_objs)
             })
             break
 
@@ -130,13 +134,14 @@ def transcribe_by_pause(
             raw_segments.append({
                 "start": current_start,
                 "end": w["end"],
-                "text": " ".join(current_segment_words)
+                "text": " ".join(current_segment_words),
+                "words": list(current_segment_word_objs)
             })
             current_segment_words = []
+            current_segment_word_objs = []
             current_start = next_w["start"]
 
     # 2. Build continuous timeline segments
-    # Format: 00:00–00:04, 00:04–00:12, 00:12–00:22 ...
     continuous_segments = []
     current_sec = 0
 
@@ -158,7 +163,8 @@ def transcribe_by_pause(
             "end_sec": end_sec,
             "start_str": start_str,
             "end_str": end_str,
-            "text": seg["text"]
+            "text": seg["text"],
+            "words": seg.get("words", [])
         })
         current_sec = end_sec
 
@@ -168,10 +174,9 @@ def transcribe_by_pause(
     base_name = os.path.splitext(audio_path)[0]
     custom_txt_path = f"{base_name}_pause_transcript.txt"
     srt_path = f"{base_name}.srt"
+    html_preview_path = f"{base_name}_preview.html"
 
-    # Custom format (separated by new line):
-    # 00:00–00:04 | [transcribe text]
-    # 00:04–00:12 | [transcribe text]
+    # 1. Custom format (separated by new line)
     custom_blocks = [
         f"{seg['start_str']}–{seg['end_str']} | {seg['text']}"
         for seg in continuous_segments
@@ -181,17 +186,24 @@ def transcribe_by_pause(
     with open(custom_txt_path, "w", encoding="utf-8") as f_custom:
         f_custom.write(custom_content)
 
-    # Standard continuous SRT format
+    # 2. Standard continuous SRT format
     with open(srt_path, "w", encoding="utf-8") as f_srt:
         for idx, seg in enumerate(continuous_segments, 1):
             s_srt = format_timestamp_srt(seg["start_sec"])
             e_srt = format_timestamp_srt(seg["end_sec"])
             f_srt.write(f"{idx}\n{s_srt} --> {e_srt}\n{seg['text']}\n\n")
 
+    # 3. Interactive HTML5 Synchronized Word-by-Word Previewer
+    try:
+        generate_interactive_preview(audio_path, continuous_segments, html_preview_path)
+    except Exception as e:
+        print(f"Notice: Could not generate HTML preview ({e})")
+
     print(f"\n=======================================================")
     print(f"DONE! Files successfully generated:")
     print(f"1. Custom Format (Continuous)  : {custom_txt_path}")
     print(f"2. Subtitle File (SRT)         : {srt_path}")
+    print(f"3. Interactive Sync Previewer  : {html_preview_path}")
     print(f"=======================================================\n")
 
     # Preview

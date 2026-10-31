@@ -3,6 +3,7 @@ import sys
 import threading
 import platform
 import subprocess
+import webbrowser
 from datetime import timedelta
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -17,6 +18,7 @@ except (ImportError, Exception):
     HAS_WINDND = False
 
 from faster_whisper import WhisperModel
+from preview_generator import generate_interactive_preview
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -51,13 +53,14 @@ class PauseTranscriberApp(ctk.CTk):
         super().__init__()
 
         self.title("Voiceover Natural Pause Transcriber")
-        self.geometry("980x740")
-        self.minsize(850, 650)
+        self.geometry("1020x760")
+        self.minsize(880, 660)
 
         self.selected_file_path = ""
         self.is_transcribing = False
         self.generated_custom_text = ""
         self.generated_srt_text = ""
+        self.last_continuous_segments = []
         self.last_saved_dir = os.path.dirname(os.path.abspath(__file__))
 
         self._build_ui()
@@ -276,21 +279,33 @@ class PauseTranscriberApp(ctk.CTk):
         btn_bar = ctk.CTkFrame(right_panel, fg_color="transparent")
         btn_bar.pack(fill="x", padx=10, pady=(0, 10))
 
+        preview_btn = ctk.CTkButton(
+            btn_bar,
+            text="🔍 Sync Previewer",
+            command=self._open_sync_previewer,
+            width=140,
+            height=34,
+            fg_color="#0D9488",
+            hover_color="#0F766E",
+            font=ctk.CTkFont(weight="bold")
+        )
+        preview_btn.pack(side="left", padx=(0, 6))
+
         copy_btn = ctk.CTkButton(
             btn_bar,
-            text="📋 Copy Current Tab",
+            text="📋 Copy Text",
             command=self._copy_to_clipboard,
-            width=130,
-            height=32
+            width=110,
+            height=34
         )
-        copy_btn.pack(side="left", padx=(0, 8))
+        copy_btn.pack(side="left", padx=4)
 
         save_txt_btn = ctk.CTkButton(
             btn_bar,
             text="💾 Save TXT",
             command=self._save_txt_file,
-            width=110,
-            height=32
+            width=100,
+            height=34
         )
         save_txt_btn.pack(side="left", padx=4)
 
@@ -298,8 +313,8 @@ class PauseTranscriberApp(ctk.CTk):
             btn_bar,
             text="💾 Save SRT",
             command=self._save_srt_file,
-            width=110,
-            height=32
+            width=100,
+            height=34
         )
         save_srt_btn.pack(side="left", padx=4)
 
@@ -308,11 +323,11 @@ class PauseTranscriberApp(ctk.CTk):
             text="📁 Open Folder",
             command=self._open_output_folder,
             width=110,
-            height=32,
+            height=34,
             fg_color="gray30",
             hover_color="gray40"
         )
-        open_folder_btn.pack(side="right", padx=(8, 0))
+        open_folder_btn.pack(side="right", padx=(6, 0))
 
     def _setup_drag_and_drop(self):
         if HAS_WINDND and sys.platform == "win32":
@@ -448,18 +463,21 @@ class PauseTranscriberApp(ctk.CTk):
             # 1. Group words by pause & punctuation
             raw_segments = []
             curr_words = []
+            curr_word_objs = []
             curr_start = all_words[0]["start"]
             punctuation_marks = (",", ".", "!", "?", ";", ":", "-", "—")
 
             for i, w in enumerate(all_words):
                 curr_words.append(w["word"])
+                curr_word_objs.append(w)
                 is_last = (i == len(all_words) - 1)
 
                 if is_last:
                     raw_segments.append({
                         "start": curr_start,
                         "end": w["end"],
-                        "text": " ".join(curr_words)
+                        "text": " ".join(curr_words),
+                        "words": list(curr_word_objs)
                     })
                     break
 
@@ -477,9 +495,11 @@ class PauseTranscriberApp(ctk.CTk):
                     raw_segments.append({
                         "start": curr_start,
                         "end": w["end"],
-                        "text": " ".join(curr_words)
+                        "text": " ".join(curr_words),
+                        "words": list(curr_word_objs)
                     })
                     curr_words = []
+                    curr_word_objs = []
                     curr_start = next_w["start"]
 
             # 2. Build continuous timeline segments (00:00–00:04, 00:04–00:12, ...)
@@ -504,7 +524,8 @@ class PauseTranscriberApp(ctk.CTk):
                     "end_sec": end_sec,
                     "start_str": start_str,
                     "end_str": end_str,
-                    "text": seg["text"]
+                    "text": seg["text"],
+                    "words": seg.get("words", [])
                 })
                 current_sec = end_sec
 
@@ -512,6 +533,7 @@ class PauseTranscriberApp(ctk.CTk):
             base_name = os.path.splitext(self.selected_file_path)[0]
             txt_path = f"{base_name}_pause_transcript.txt"
             srt_path = f"{base_name}.srt"
+            html_path = f"{base_name}_preview.html"
 
             # Custom format (separated by new line):
             # 00:00–00:04 | [transcribe text]
@@ -536,8 +558,15 @@ class PauseTranscriberApp(ctk.CTk):
             with open(srt_path, "w", encoding="utf-8") as f:
                 f.write(srt_content)
 
+            # Generate Interactive Synchronized Previewer
+            try:
+                generate_interactive_preview(self.selected_file_path, continuous_segments, html_path)
+            except Exception as e:
+                print(f"Notice: Preview generation failed: {e}")
+
             self.generated_custom_text = custom_content
             self.generated_srt_text = srt_content
+            self.last_continuous_segments = continuous_segments
 
             success_msg = f"Done! {len(continuous_segments)} segments generated.\nSaved to: {os.path.basename(txt_path)}"
             self.after(0, self._on_transcription_complete, continuous_segments, success_msg)
@@ -562,7 +591,12 @@ class PauseTranscriberApp(ctk.CTk):
         self.srt_textbox.delete("1.0", "end")
         self.srt_textbox.insert("1.0", self.generated_srt_text)
 
-        messagebox.showinfo("Success", f"Transcription Completed Successfully!\n\n{len(pause_segments)} continuous pause-based segments generated.\nFiles automatically saved in the audio folder.")
+        msg = (
+            f"Transcription Completed Successfully!\n\n"
+            f"{len(pause_segments)} continuous pause-based segments generated.\n\n"
+            f"💡 Click '🔍 Sync Previewer' to check word-by-word playback in your browser!"
+        )
+        messagebox.showinfo("Success", msg)
 
     def _on_transcription_error(self, err_msg):
         self.is_transcribing = False
@@ -571,6 +605,28 @@ class PauseTranscriberApp(ctk.CTk):
         self.transcribe_btn.configure(state="normal", text="🚀 Start Transcription")
         self.status_label.configure(text="❌ Error occurred")
         messagebox.showerror("Transcription Error", f"An error occurred during transcription:\n\n{err_msg}")
+
+    def _open_sync_previewer(self):
+        if not self.selected_file_path:
+            messagebox.showwarning("No Audio", "Please select or transcribe an audio file first!")
+            return
+
+        base_name = os.path.splitext(self.selected_file_path)[0]
+        html_path = f"{base_name}_preview.html"
+
+        if not os.path.exists(html_path):
+            if self.last_continuous_segments:
+                try:
+                    generate_interactive_preview(self.selected_file_path, self.last_continuous_segments, html_path)
+                except Exception as e:
+                    messagebox.showerror("Preview Error", f"Could not create preview file:\n{e}")
+                    return
+            else:
+                messagebox.showwarning("No Preview", "Please transcribe the audio first before previewing.")
+                return
+
+        file_url = f"file:///{os.path.abspath(html_path).replace(os.sep, '/')}"
+        webbrowser.open(file_url)
 
     def _copy_to_clipboard(self):
         active_tab = self.tabview.get()
