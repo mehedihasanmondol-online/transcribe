@@ -41,7 +41,8 @@ def transcribe_by_pause(
     device: str = "auto",
     min_pause: float = 0.22,
     punct_pause: float = 0.08,
-    language: str = "en"
+    language: str = "en",
+    export_html: bool = False
 ):
     try:
         from faster_whisper import WhisperModel
@@ -193,17 +194,19 @@ def transcribe_by_pause(
             e_srt = format_timestamp_srt(seg["end_sec"])
             f_srt.write(f"{idx}\n{s_srt} --> {e_srt}\n{seg['text']}\n\n")
 
-    # 3. Interactive HTML5 Synchronized Word-by-Word Previewer
-    try:
-        generate_interactive_preview(audio_path, continuous_segments, html_preview_path)
-    except Exception as e:
-        print(f"Notice: Could not generate HTML preview ({e})")
+    # 3. Optional Interactive HTML5 Synchronized Web Previewer
+    if export_html:
+        try:
+            generate_interactive_preview(audio_path, continuous_segments, html_preview_path)
+        except Exception as e:
+            print(f"Notice: Could not generate HTML preview ({e})")
 
     print(f"\n=======================================================")
     print(f"DONE! Files successfully generated:")
     print(f"1. Custom Format (Continuous)  : {custom_txt_path}")
     print(f"2. Subtitle File (SRT)         : {srt_path}")
-    print(f"3. Interactive Sync Previewer  : {html_preview_path}")
+    if export_html:
+        print(f"3. Interactive Web Preview     : {html_preview_path}")
     print(f"=======================================================\n")
 
     # Preview
@@ -222,6 +225,7 @@ def main():
     parser.add_argument("--min-pause", type=float, default=0.22, help="Minimum silence pause in seconds to split (default: 0.22s = 220ms)")
     parser.add_argument("--punct-pause", type=float, default=0.08, help="Punctuation break pause threshold in seconds (default: 0.08s = 80ms)")
     parser.add_argument("--language", default="en", help="Language code (en, bn, auto)")
+    parser.add_argument("--html", action="store_true", default=False, help="Generate optional interactive HTML5 synchronized web previewer")
 
     args = parser.parse_args()
     transcribe_by_pause(
@@ -230,7 +234,8 @@ def main():
         device=args.device,
         min_pause=args.min_pause,
         punct_pause=args.punct_pause,
-        language=args.language
+        language=args.language,
+        export_html=args.html
     )
 
 

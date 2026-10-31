@@ -241,7 +241,17 @@ class PauseTranscriberApp(ctk.CTk):
             values=["CPU (Fast INT8 - Highly Stable)", "GPU (CUDA - Auto fallback)"]
         )
         self.device_combo.set("CPU (Fast INT8 - Highly Stable)")
-        self.device_combo.pack(fill="x", padx=10, pady=(0, 20))
+        self.device_combo.pack(fill="x", padx=10, pady=(0, 12))
+
+        # Optional Web Preview Checkbox (Default: Off)
+        self.html_option_var = ctk.BooleanVar(value=False)
+        self.html_option_check = ctk.CTkCheckBox(
+            left_panel,
+            text="Auto-export Web Preview (HTML)",
+            variable=self.html_option_var,
+            font=ctk.CTkFont(size=12)
+        )
+        self.html_option_check.pack(anchor="w", padx=10, pady=(0, 16))
 
         # Action Button
         self.transcribe_btn = ctk.CTkButton(
@@ -871,11 +881,12 @@ class PauseTranscriberApp(ctk.CTk):
             with open(srt_path, "w", encoding="utf-8") as f:
                 f.write(srt_content)
 
-            # Generate Interactive HTML5 Previewer
-            try:
-                generate_interactive_preview(self.selected_file_path, continuous_segments, html_path)
-            except Exception as e:
-                print(f"Notice: Preview generation failed: {e}")
+            # Optional Web HTML preview generation
+            if self.html_option_var.get():
+                try:
+                    generate_interactive_preview(self.selected_file_path, continuous_segments, html_path)
+                except Exception as e:
+                    print(f"Notice: Preview generation failed: {e}")
 
             self.generated_custom_text = custom_content
             self.generated_srt_text = srt_content
