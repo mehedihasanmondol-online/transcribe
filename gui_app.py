@@ -23,14 +23,18 @@ ctk.set_default_color_theme("blue")
 
 
 def format_timestamp_short(seconds: float) -> str:
-    td = timedelta(seconds=seconds)
-    total_seconds = int(td.total_seconds())
-    minutes = total_seconds // 60
+    """Formats seconds to MM:SS (or HH:MM:SS if >= 1 hour)"""
+    total_seconds = int(round(seconds))
+    hours = total_seconds // 3600
+    minutes = (total_seconds % 3600) // 60
     secs = total_seconds % 60
+    if hours > 0:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
 
 
 def format_timestamp_srt(seconds: float) -> str:
+    """Formats seconds to HH:MM:SS,mmm for standard SRT"""
     td = timedelta(seconds=seconds)
     total_seconds = td.total_seconds()
     hours = int(total_seconds // 3600)
@@ -253,7 +257,15 @@ class PauseTranscriberApp(ctk.CTk):
         # Custom Format Textbox
         self.custom_textbox = ctk.CTkTextbox(tab_custom, font=ctk.CTkFont(family="Consolas", size=13), wrap="none")
         self.custom_textbox.pack(fill="both", expand=True, padx=5, pady=5)
-        self.custom_textbox.insert("1.0", "Transcribed pause-based segments will appear here...\n\nFormat:\n00:00–00:02 | Liverpool are preparing for another move,\n00:02–00:04 | in the upcoming transfer window,\n00:05–00:06 | but there is a problem.")
+        placeholder_text = (
+            "Transcribed pause-based segments will appear here...\n\n"
+            "Format:\n\n"
+            "00:00–00:04 | Liverpool are preparing for another move,\n\n"
+            "00:04–00:12 | in the upcoming transfer window,\n\n"
+            "00:12–00:22 | but there is a problem.\n\n"
+            "00:22–00:28 | and one name stands out."
+        )
+        self.custom_textbox.insert("1.0", placeholder_text)
 
         # SRT Textbox
         self.srt_textbox = ctk.CTkTextbox(tab_srt, font=ctk.CTkFont(family="Consolas", size=13), wrap="none")
@@ -391,7 +403,7 @@ class PauseTranscriberApp(ctk.CTk):
             punct_pause_sec = self.punct_slider.get() / 1000.0
 
             self._update_status(f"Loading '{model_name}' on {device.upper()}...")
-            
+
             try:
                 model = WhisperModel(model_name, device=device, compute_type=compute_type)
             except Exception as e:
@@ -433,7 +445,8 @@ class PauseTranscriberApp(ctk.CTk):
 
             self._update_status("Segmenting by natural pauses...")
 
-            pause_segments = []
+            # 1. Group words by pause & punctuation
+            raw_segments = []
             curr_words = []
             curr_start = all_words[0]["start"]
             punctuation_marks = (",", ".", "!", "?", ";", ":", "-", "—")
@@ -443,7 +456,7 @@ class PauseTranscriberApp(ctk.CTk):
                 is_last = (i == len(all_words) - 1)
 
                 if is_last:
-                    pause_segments.append({
+                    raw_segments.append({
                         "start": curr_start,
                         "end": w["end"],
                         "text": " ".join(curr_words)
@@ -461,7 +474,7 @@ class PauseTranscriberApp(ctk.CTk):
                     should_split = True
 
                 if should_split:
-                    pause_segments.append({
+                    raw_segments.append({
                         "start": curr_start,
                         "end": w["end"],
                         "text": " ".join(curr_words)
@@ -469,22 +482,52 @@ class PauseTranscriberApp(ctk.CTk):
                     curr_words = []
                     curr_start = next_w["start"]
 
+            # 2. Build continuous timeline segments (00:00–00:04, 00:04–00:12, ...)
+            continuous_segments = []
+            current_sec = 0
+
+            for idx, seg in enumerate(raw_segments):
+                is_last = (idx == len(raw_segments) - 1)
+                if is_last:
+                    target_sec = int(round(seg["end"]))
+                    end_sec = max(current_sec + 1, target_sec)
+                else:
+                    next_seg = raw_segments[idx + 1]
+                    target_sec = int(round(next_seg["start"]))
+                    end_sec = max(current_sec + 1, target_sec)
+
+                start_str = format_timestamp_short(current_sec)
+                end_str = format_timestamp_short(end_sec)
+
+                continuous_segments.append({
+                    "start_sec": current_sec,
+                    "end_sec": end_sec,
+                    "start_str": start_str,
+                    "end_str": end_str,
+                    "text": seg["text"]
+                })
+                current_sec = end_sec
+
             # Save automatically next to audio file
             base_name = os.path.splitext(self.selected_file_path)[0]
             txt_path = f"{base_name}_pause_transcript.txt"
             srt_path = f"{base_name}.srt"
 
-            custom_lines = []
-            for seg in pause_segments:
-                s_str = format_timestamp_short(seg["start"])
-                e_str = format_timestamp_short(seg["end"])
-                custom_lines.append(f"{s_str}–{e_str} | {seg['text']}")
-            custom_content = "\n".join(custom_lines)
+            # Custom format with blank line between segments:
+            # 00:00–00:04 | [transcribe text]
+            #
+            # 00:04–00:12 | [transcribe text]
+            custom_blocks = [
+                f"{seg['start_str']}–{seg['end_str']} | {seg['text']}"
+                for seg in continuous_segments
+            ]
+            custom_content = "\n\n".join(custom_blocks) + "\n"
 
+            # Continuous SRT Subtitle format
             srt_lines = []
-            for idx, seg in enumerate(pause_segments, 1):
-                s_srt = format_timestamp_srt(seg["start"])
-                e_srt = format_timestamp_srt(seg["end"])
+            for idx, seg in enumerate(continuous_segments, 1):
+                s_srt = format_timestamp_srt(seg["start_sec"])
+                e_srt = format_timestamp_srt(seg["end_sec"])
                 srt_lines.append(f"{idx}\n{s_srt} --> {e_srt}\n{seg['text']}\n")
             srt_content = "\n".join(srt_lines)
 
@@ -497,8 +540,8 @@ class PauseTranscriberApp(ctk.CTk):
             self.generated_custom_text = custom_content
             self.generated_srt_text = srt_content
 
-            success_msg = f"Done! {len(pause_segments)} segments generated.\nSaved to: {os.path.basename(txt_path)}"
-            self.after(0, self._on_transcription_complete, pause_segments, success_msg)
+            success_msg = f"Done! {len(continuous_segments)} segments generated.\nSaved to: {os.path.basename(txt_path)}"
+            self.after(0, self._on_transcription_complete, continuous_segments, success_msg)
 
         except Exception as e:
             self.after(0, self._on_transcription_error, str(e))
@@ -520,7 +563,7 @@ class PauseTranscriberApp(ctk.CTk):
         self.srt_textbox.delete("1.0", "end")
         self.srt_textbox.insert("1.0", self.generated_srt_text)
 
-        messagebox.showinfo("Success", f"Transcription Completed Successfully!\n\n{len(pause_segments)} pause-based segments generated.\nFiles automatically saved in the audio folder.")
+        messagebox.showinfo("Success", f"Transcription Completed Successfully!\n\n{len(pause_segments)} continuous pause-based segments generated.\nFiles automatically saved in the audio folder.")
 
     def _on_transcription_error(self, err_msg):
         self.is_transcribing = False
