@@ -3,12 +3,15 @@ import sys
 import threading
 import platform
 import subprocess
+import tempfile
 import webbrowser
 from datetime import timedelta
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+import av
+import pygame
 
 try:
     import windnd
@@ -22,6 +25,12 @@ from preview_generator import generate_interactive_preview
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
+
+# Initialize Pygame audio mixer safely
+try:
+    pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
+except Exception as e:
+    print(f"Notice: pygame.mixer.init() failed: {e}")
 
 
 def format_timestamp_short(seconds: float) -> str:
@@ -52,24 +61,36 @@ class PauseTranscriberApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("Voiceover Natural Pause Transcriber")
-        self.geometry("1020x760")
-        self.minsize(880, 660)
+        self.title("Voiceover Natural Pause Transcriber & Audio Sync Previewer")
+        self.geometry("1060x800")
+        self.minsize(920, 680)
 
         self.selected_file_path = ""
+        self.playback_audio_file = ""
+        self.audio_duration = 0.0
+        self.audio_start_offset = 0.0
+        self.is_playing = False
+        self.is_user_dragging_slider = False
+        self.current_active_seg_idx = -1
+
         self.is_transcribing = False
         self.generated_custom_text = ""
         self.generated_srt_text = ""
         self.last_continuous_segments = []
+        self.segment_card_widgets = []
         self.last_saved_dir = os.path.dirname(os.path.abspath(__file__))
 
         self._build_ui()
         self._setup_drag_and_drop()
 
+        # Start background timer for UI audio sync updates
+        self._poll_playback_timer()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
     def _build_ui(self):
         # Header
         header_frame = ctk.CTkFrame(self, fg_color="transparent")
-        header_frame.pack(fill="x", padx=20, pady=(15, 10))
+        header_frame.pack(fill="x", padx=20, pady=(15, 8))
 
         title_label = ctk.CTkLabel(
             header_frame,
@@ -80,7 +101,7 @@ class PauseTranscriberApp(ctk.CTk):
 
         subtitle_label = ctk.CTkLabel(
             header_frame,
-            text="Natural Voiceover & Punctuation Break Segmentation",
+            text="Real-Time Audio Sync & Verification Previewer",
             font=ctk.CTkFont(size=12),
             text_color="gray70"
         )
@@ -90,7 +111,7 @@ class PauseTranscriberApp(ctk.CTk):
         main_container = ctk.CTkFrame(self, fg_color="transparent")
         main_container.pack(fill="both", expand=True, padx=20, pady=5)
         main_container.grid_columnconfigure(0, weight=4)
-        main_container.grid_columnconfigure(1, weight=6)
+        main_container.grid_columnconfigure(1, weight=7)
         main_container.grid_rowconfigure(0, weight=1)
 
         # ================= LEFT PANEL =================
@@ -246,18 +267,80 @@ class PauseTranscriberApp(ctk.CTk):
         )
         self.status_label.pack(padx=10, pady=(0, 10))
 
-        # ================= RIGHT PANEL (OUTPUT PREVIEW) =================
+        # ================= RIGHT PANEL =================
         right_panel = ctk.CTkFrame(main_container)
         right_panel.grid(row=0, column=1, sticky="nsew", padx=(10, 0), pady=0)
 
-        # Tabview for Custom Format vs SRT
+        # ----------------- NATIVE AUDIO PLAYER BAR -----------------
+        player_card = ctk.CTkFrame(right_panel, fg_color=("gray90", "#1E293B"), corner_radius=10)
+        player_card.pack(fill="x", padx=10, pady=(10, 5))
+
+        player_row = ctk.CTkFrame(player_card, fg_color="transparent")
+        player_row.pack(fill="x", padx=12, pady=10)
+
+        self.play_btn = ctk.CTkButton(
+            player_row,
+            text="▶ Play",
+            command=self._toggle_audio_play,
+            width=80,
+            height=32,
+            font=ctk.CTkFont(weight="bold"),
+            fg_color="#2563EB",
+            hover_color="#1D4ED8"
+        )
+        self.play_btn.pack(side="left", padx=(0, 8))
+
+        self.stop_btn = ctk.CTkButton(
+            player_row,
+            text="⏹ Stop",
+            command=self._stop_audio,
+            width=65,
+            height=32,
+            fg_color="gray35",
+            hover_color="gray45"
+        )
+        self.stop_btn.pack(side="left", padx=(0, 12))
+
+        self.seek_slider = ctk.CTkSlider(
+            player_row,
+            from_=0,
+            to=100,
+            command=self._on_seek_slider_change
+        )
+        self.seek_slider.set(0)
+        self.seek_slider.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        self.seek_slider.bind("<ButtonRelease-1>", self._on_seek_slider_release)
+
+        self.player_time_label = ctk.CTkLabel(
+            player_row,
+            text="00:00 / 00:00",
+            font=ctk.CTkFont(family="Consolas", size=12, weight="bold"),
+            text_color="gray70"
+        )
+        self.player_time_label.pack(side="right")
+
+        # ----------------- PREVIEW & OUTPUT TABS -----------------
         self.tabview = ctk.CTkTabview(right_panel)
         self.tabview.pack(fill="both", expand=True, padx=10, pady=(5, 10))
 
-        tab_custom = self.tabview.add("Custom Pause Format")
-        tab_srt = self.tabview.add("SRT Subtitle")
+        tab_sync = self.tabview.add("🎧 Live Sync Preview")
+        tab_custom = self.tabview.add("📄 Custom Format (TXT)")
+        tab_srt = self.tabview.add("🎬 SRT Subtitle")
 
-        # Custom Format Textbox
+        # --- TAB 1: Live Interactive Sync Segment Cards ---
+        self.sync_scroll_frame = ctk.CTkScrollableFrame(tab_sync, label_text="Click any segment or timestamp to listen and verify")
+        self.sync_scroll_frame.pack(fill="both", expand=True, padx=5, pady=5)
+
+        self.sync_empty_label = ctk.CTkLabel(
+            self.sync_scroll_frame,
+            text="💡 Transcribe an audio file to see interactive synchronized segments here.\nAs audio plays, the active segment highlights in real-time!",
+            font=ctk.CTkFont(size=13),
+            text_color="gray60",
+            justify="center"
+        )
+        self.sync_empty_label.pack(pady=40)
+
+        # --- TAB 2: Custom Textbox ---
         self.custom_textbox = ctk.CTkTextbox(tab_custom, font=ctk.CTkFont(family="Consolas", size=13), wrap="none")
         self.custom_textbox.pack(fill="both", expand=True, padx=5, pady=5)
         placeholder_text = (
@@ -270,7 +353,7 @@ class PauseTranscriberApp(ctk.CTk):
         )
         self.custom_textbox.insert("1.0", placeholder_text)
 
-        # SRT Textbox
+        # --- TAB 3: SRT Textbox ---
         self.srt_textbox = ctk.CTkTextbox(tab_srt, font=ctk.CTkFont(family="Consolas", size=13), wrap="none")
         self.srt_textbox.pack(fill="both", expand=True, padx=5, pady=5)
         self.srt_textbox.insert("1.0", "SRT subtitle content will appear here...")
@@ -279,32 +362,20 @@ class PauseTranscriberApp(ctk.CTk):
         btn_bar = ctk.CTkFrame(right_panel, fg_color="transparent")
         btn_bar.pack(fill="x", padx=10, pady=(0, 10))
 
-        preview_btn = ctk.CTkButton(
-            btn_bar,
-            text="🔍 Sync Previewer",
-            command=self._open_sync_previewer,
-            width=140,
-            height=34,
-            fg_color="#0D9488",
-            hover_color="#0F766E",
-            font=ctk.CTkFont(weight="bold")
-        )
-        preview_btn.pack(side="left", padx=(0, 6))
-
         copy_btn = ctk.CTkButton(
             btn_bar,
             text="📋 Copy Text",
             command=self._copy_to_clipboard,
-            width=110,
+            width=100,
             height=34
         )
-        copy_btn.pack(side="left", padx=4)
+        copy_btn.pack(side="left", padx=(0, 4))
 
         save_txt_btn = ctk.CTkButton(
             btn_bar,
             text="💾 Save TXT",
             command=self._save_txt_file,
-            width=100,
+            width=95,
             height=34
         )
         save_txt_btn.pack(side="left", padx=4)
@@ -313,21 +384,32 @@ class PauseTranscriberApp(ctk.CTk):
             btn_bar,
             text="💾 Save SRT",
             command=self._save_srt_file,
-            width=100,
+            width=95,
             height=34
         )
         save_srt_btn.pack(side="left", padx=4)
+
+        web_btn = ctk.CTkButton(
+            btn_bar,
+            text="🌐 Web Preview",
+            command=self._open_sync_previewer,
+            width=115,
+            height=34,
+            fg_color="#0D9488",
+            hover_color="#0F766E"
+        )
+        web_btn.pack(side="left", padx=4)
 
         open_folder_btn = ctk.CTkButton(
             btn_bar,
             text="📁 Open Folder",
             command=self._open_output_folder,
-            width=110,
+            width=105,
             height=34,
             fg_color="gray30",
             hover_color="gray40"
         )
-        open_folder_btn.pack(side="right", padx=(6, 0))
+        open_folder_btn.pack(side="right", padx=(4, 0))
 
     def _setup_drag_and_drop(self):
         if HAS_WINDND and sys.platform == "win32":
@@ -360,9 +442,242 @@ class PauseTranscriberApp(ctk.CTk):
             self.drop_label.configure(text=f"✅ {filename}\n(Ready to Transcribe)")
             self.status_label.configure(text=f"Loaded: {filename}")
             self.last_saved_dir = os.path.dirname(os.path.abspath(file_path))
+
+            # Prepare audio for instant playback
+            self._prepare_audio(file_path)
         else:
             messagebox.showerror("File Error", f"Cannot find file:\n{file_path}")
 
+    def _prepare_audio(self, file_path):
+        """Prepares audio for playback using pygame with ffmpeg/av format fallback."""
+        try:
+            # Measure duration with PyAV
+            with av.open(file_path) as container:
+                self.audio_duration = float(container.duration) / av.time_base if container.duration else 0.0
+        except Exception:
+            self.audio_duration = 0.0
+
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext in [".wav", ".mp3", ".ogg"]:
+            self.playback_audio_file = file_path
+        else:
+            # Convert video or m4a audio stream to temporary WAV for pygame
+            cache_wav = os.path.join(tempfile.gettempdir(), f"cache_{os.path.basename(file_path)}.wav")
+            if not os.path.exists(cache_wav) or os.path.getsize(cache_wav) == 0:
+                try:
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-i", file_path, "-vn", "-ar", "44100", "-ac", "2", cache_wav],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+                except Exception:
+                    pass
+            self.playback_audio_file = cache_wav if os.path.exists(cache_wav) else file_path
+
+        # Setup seek slider
+        self.seek_slider.configure(to=max(1.0, self.audio_duration))
+        self.seek_slider.set(0)
+        self.player_time_label.configure(text=f"00:00 / {format_timestamp_short(self.audio_duration)}")
+
+        try:
+            pygame.mixer.music.load(self.playback_audio_file)
+        except Exception as e:
+            print(f"Notice: pygame.mixer.music.load() failed: {e}")
+
+    # ================= AUDIO PLAYER & SYNC CONTROLS =================
+    def _toggle_audio_play(self):
+        if not self.playback_audio_file:
+            if self.selected_file_path:
+                self._prepare_audio(self.selected_file_path)
+            else:
+                messagebox.showwarning("No Audio", "Please select an audio file first!")
+                return
+
+        if self.is_playing:
+            self._pause_audio()
+        else:
+            self._play_audio(start_sec=self.audio_start_offset)
+
+    def _play_audio(self, start_sec: float = 0.0):
+        try:
+            if start_sec >= self.audio_duration and self.audio_duration > 0:
+                start_sec = 0.0
+
+            self.audio_start_offset = max(0.0, start_sec)
+            pygame.mixer.music.load(self.playback_audio_file)
+            pygame.mixer.music.play(start=self.audio_start_offset)
+            self.is_playing = True
+            self.play_btn.configure(text="⏸ Pause", fg_color="#EAB308", hover_color="#CA8A04")
+        except Exception as e:
+            print(f"Play error: {e}")
+
+    def _pause_audio(self):
+        try:
+            if self.is_playing:
+                pos_ms = pygame.mixer.music.get_pos()
+                if pos_ms >= 0:
+                    self.audio_start_offset += (pos_ms / 1000.0)
+                pygame.mixer.music.pause()
+                self.is_playing = False
+                self.play_btn.configure(text="▶ Play", fg_color="#2563EB", hover_color="#1D4ED8")
+        except Exception as e:
+            print(f"Pause error: {e}")
+
+    def _stop_audio(self):
+        try:
+            pygame.mixer.music.stop()
+            self.is_playing = False
+            self.audio_start_offset = 0.0
+            self.play_btn.configure(text="▶ Play", fg_color="#2563EB", hover_color="#1D4ED8")
+            self.seek_slider.set(0)
+            self.player_time_label.configure(text=f"00:00 / {format_timestamp_short(self.audio_duration)}")
+            self._clear_active_highlight()
+        except Exception as e:
+            print(f"Stop error: {e}")
+
+    def _seek_to(self, seconds: float):
+        """Seeks playback to exact second and plays immediately."""
+        self.audio_start_offset = max(0.0, seconds)
+        self.seek_slider.set(self.audio_start_offset)
+        self._play_audio(start_sec=self.audio_start_offset)
+
+    def _on_seek_slider_change(self, val):
+        self.is_user_dragging_slider = True
+        self.player_time_label.configure(text=f"{format_timestamp_short(val)} / {format_timestamp_short(self.audio_duration)}")
+
+    def _on_seek_slider_release(self, event):
+        val = self.seek_slider.get()
+        self.is_user_dragging_slider = False
+        self._seek_to(val)
+
+    def _poll_playback_timer(self):
+        """Runs every 40ms to track playback position and sync UI highlight."""
+        if self.is_playing:
+            pos_ms = pygame.mixer.music.get_pos()
+            if pos_ms >= 0:
+                current_time = self.audio_start_offset + (pos_ms / 1000.0)
+                if self.audio_duration > 0 and current_time >= self.audio_duration:
+                    self._stop_audio()
+                else:
+                    if not self.is_user_dragging_slider:
+                        self.seek_slider.set(current_time)
+                        self.player_time_label.configure(text=f"{format_timestamp_short(current_time)} / {format_timestamp_short(self.audio_duration)}")
+                    self._update_sync_highlight(current_time)
+            elif not pygame.mixer.music.get_busy():
+                self._stop_audio()
+
+        self.after(40, self._poll_playback_timer)
+
+    def _update_sync_highlight(self, current_time: float):
+        if not self.last_continuous_segments:
+            return
+
+        found_idx = -1
+        for idx, seg in enumerate(self.last_continuous_segments):
+            if seg["start_sec"] <= current_time < seg["end_sec"]:
+                found_idx = idx
+                break
+
+        if found_idx != -1 and found_idx != self.current_active_seg_idx:
+            # Clear old active
+            if 0 <= self.current_active_seg_idx < len(self.segment_card_widgets):
+                old_card = self.segment_card_widgets[self.current_active_seg_idx]
+                old_card.configure(fg_color=("gray90", "#1E293B"), border_width=1, border_color="gray30")
+
+            # Set new active
+            if found_idx < len(self.segment_card_widgets):
+                new_card = self.segment_card_widgets[found_idx]
+                new_card.configure(fg_color="#1E3A8A", border_width=2, border_color="#3B82F6")
+
+                # Auto-scroll so active card is visible
+                try:
+                    total_cards = len(self.segment_card_widgets)
+                    fraction = max(0.0, min(1.0, found_idx / max(1, total_cards)))
+                    self.sync_scroll_frame._parent_canvas.yview_moveto(fraction)
+                except Exception:
+                    pass
+
+            self.current_active_seg_idx = found_idx
+
+    def _clear_active_highlight(self):
+        if 0 <= self.current_active_seg_idx < len(self.segment_card_widgets):
+            old_card = self.segment_card_widgets[self.current_active_seg_idx]
+            old_card.configure(fg_color=("gray90", "#1E293B"), border_width=1, border_color="gray30")
+        self.current_active_seg_idx = -1
+
+    def _render_sync_segment_cards(self, segments):
+        """Renders interactive segment cards in the Live Sync Preview tab."""
+        # Clear existing cards
+        for widget in self.sync_scroll_frame.winfo_children():
+            widget.destroy()
+
+        self.segment_card_widgets = []
+        self.current_active_seg_idx = -1
+
+        if not segments:
+            self.sync_empty_label = ctk.CTkLabel(
+                self.sync_scroll_frame,
+                text="No speech segments detected.",
+                font=ctk.CTkFont(size=13),
+                text_color="gray60"
+            )
+            self.sync_empty_label.pack(pady=40)
+            return
+
+        for idx, seg in enumerate(segments):
+            start_sec = seg["start_sec"]
+            end_sec = seg["end_sec"]
+            start_str = seg["start_str"]
+            end_str = seg["end_str"]
+            text = seg["text"]
+            duration = end_sec - start_sec
+
+            card = ctk.CTkFrame(
+                self.sync_scroll_frame,
+                fg_color=("gray90", "#1E293B"),
+                border_width=1,
+                border_color="gray30",
+                corner_radius=8
+            )
+            card.pack(fill="x", padx=6, pady=4)
+
+            # Card Header row (Play button, timestamp, duration)
+            top_row = ctk.CTkFrame(card, fg_color="transparent")
+            top_row.pack(fill="x", padx=10, pady=(8, 4))
+
+            play_seg_btn = ctk.CTkButton(
+                top_row,
+                text=f"▶ {start_str}–{end_str}",
+                command=lambda s=start_sec: self._seek_to(s),
+                width=110,
+                height=26,
+                font=ctk.CTkFont(family="Consolas", size=12, weight="bold"),
+                fg_color="#0284C7",
+                hover_color="#0369A1"
+            )
+            play_seg_btn.pack(side="left")
+
+            dur_label = ctk.CTkLabel(
+                top_row,
+                text=f"{duration}s duration",
+                font=ctk.CTkFont(size=11),
+                text_color="gray60"
+            )
+            dur_label.pack(side="right")
+
+            # Card Text row
+            text_label = ctk.CTkLabel(
+                card,
+                text=text,
+                font=ctk.CTkFont(size=13, weight="normal"),
+                wraplength=520,
+                justify="left"
+            )
+            text_label.pack(anchor="w", padx=12, pady=(0, 10))
+
+            self.segment_card_widgets.append(card)
+
+    # ================= CONFIGURATION & TRANSCRIPTION =================
     def _on_silence_slider_change(self, val):
         self.silence_slider_label.configure(text=f"Natural Silence Pause: {int(val)} ms")
 
@@ -377,6 +692,7 @@ class PauseTranscriberApp(ctk.CTk):
         if self.is_transcribing:
             return
 
+        self._stop_audio()
         self.is_transcribing = True
         self.transcribe_btn.configure(state="disabled", text="⏳ Transcribing...")
         self.progress_bar.pack(fill="x", padx=10, pady=(0, 5))
@@ -388,7 +704,6 @@ class PauseTranscriberApp(ctk.CTk):
 
     def _run_transcription_worker(self):
         try:
-            # Read parameters from UI
             model_text = self.model_combo.get()
             if "small.en" in model_text:
                 model_name = "small.en"
@@ -535,9 +850,7 @@ class PauseTranscriberApp(ctk.CTk):
             srt_path = f"{base_name}.srt"
             html_path = f"{base_name}_preview.html"
 
-            # Custom format (separated by new line):
-            # 00:00–00:04 | [transcribe text]
-            # 00:04–00:12 | [transcribe text]
+            # Custom format (separated by new line)
             custom_blocks = [
                 f"{seg['start_str']}–{seg['end_str']} | {seg['text']}"
                 for seg in continuous_segments
@@ -558,7 +871,7 @@ class PauseTranscriberApp(ctk.CTk):
             with open(srt_path, "w", encoding="utf-8") as f:
                 f.write(srt_content)
 
-            # Generate Interactive Synchronized Previewer
+            # Generate Interactive HTML5 Previewer
             try:
                 generate_interactive_preview(self.selected_file_path, continuous_segments, html_path)
             except Exception as e:
@@ -584,7 +897,11 @@ class PauseTranscriberApp(ctk.CTk):
         self.transcribe_btn.configure(state="normal", text="🚀 Start Transcription")
         self.status_label.configure(text=f"✅ {message}")
 
-        # Update textboxes
+        # 1. Render Interactive Sync Segment Cards in Tab 1
+        self._render_sync_segment_cards(pause_segments)
+        self.tabview.set("🎧 Live Sync Preview")
+
+        # 2. Update textboxes in Tab 2 & 3
         self.custom_textbox.delete("1.0", "end")
         self.custom_textbox.insert("1.0", self.generated_custom_text)
 
@@ -594,7 +911,7 @@ class PauseTranscriberApp(ctk.CTk):
         msg = (
             f"Transcription Completed Successfully!\n\n"
             f"{len(pause_segments)} continuous pause-based segments generated.\n\n"
-            f"💡 Click '🔍 Sync Previewer' to check word-by-word playback in your browser!"
+            f"💡 Click any segment button [▶ MM:SS] above to listen and verify immediately inside the app!"
         )
         messagebox.showinfo("Success", msg)
 
@@ -630,11 +947,15 @@ class PauseTranscriberApp(ctk.CTk):
 
     def _copy_to_clipboard(self):
         active_tab = self.tabview.get()
-        text_to_copy = self.custom_textbox.get("1.0", "end-1c") if "Pause" in active_tab else self.srt_textbox.get("1.0", "end-1c")
+        if "SRT" in active_tab:
+            text_to_copy = self.srt_textbox.get("1.0", "end-1c")
+        else:
+            text_to_copy = self.custom_textbox.get("1.0", "end-1c")
+
         if text_to_copy.strip():
             self.clipboard_clear()
             self.clipboard_append(text_to_copy)
-            messagebox.showinfo("Copied", f"{active_tab} content copied to clipboard!")
+            messagebox.showinfo("Copied", f"Transcript copied to clipboard!")
         else:
             messagebox.showwarning("Empty", "No text to copy!")
 
@@ -683,6 +1004,14 @@ class PauseTranscriberApp(ctk.CTk):
                 subprocess.Popen(["xdg-open", folder])
         except Exception as e:
             messagebox.showwarning("Open Folder", f"Could not automatically open folder:\n{folder}\n\nError: {e}")
+
+    def _on_close(self):
+        try:
+            pygame.mixer.music.stop()
+            pygame.mixer.quit()
+        except Exception:
+            pass
+        self.destroy()
 
 
 if __name__ == "__main__":
