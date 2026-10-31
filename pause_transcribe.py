@@ -169,15 +169,14 @@ def transcribe_by_pause(
     custom_txt_path = f"{base_name}_pause_transcript.txt"
     srt_path = f"{base_name}.srt"
 
-    # Custom format with blank line separation:
+    # Custom format (separated by new line):
     # 00:00–00:04 | [transcribe text]
-    #
     # 00:04–00:12 | [transcribe text]
     custom_blocks = [
         f"{seg['start_str']}–{seg['end_str']} | {seg['text']}"
         for seg in continuous_segments
     ]
-    custom_content = "\n\n".join(custom_blocks) + "\n"
+    custom_content = "\n".join(custom_blocks) + "\n"
 
     with open(custom_txt_path, "w", encoding="utf-8") as f_custom:
         f_custom.write(custom_content)
@@ -197,10 +196,10 @@ def transcribe_by_pause(
 
     # Preview
     print("--- Preview of generated transcript ---")
-    for block in custom_blocks[:4]:
-        print(block + "\n")
-    if len(custom_blocks) > 4:
-        print(f"... and {len(custom_blocks) - 4} more segments.")
+    for block in custom_blocks[:5]:
+        print(block)
+    if len(custom_blocks) > 5:
+        print(f"... and {len(custom_blocks) - 5} more segments.")
 
 
 def main():

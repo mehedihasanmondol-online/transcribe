@@ -259,10 +259,10 @@ class PauseTranscriberApp(ctk.CTk):
         self.custom_textbox.pack(fill="both", expand=True, padx=5, pady=5)
         placeholder_text = (
             "Transcribed pause-based segments will appear here...\n\n"
-            "Format:\n\n"
-            "00:00–00:04 | Liverpool are preparing for another move,\n\n"
-            "00:04–00:12 | in the upcoming transfer window,\n\n"
-            "00:12–00:22 | but there is a problem.\n\n"
+            "Format:\n"
+            "00:00–00:04 | Liverpool are preparing for another move,\n"
+            "00:04–00:12 | in the upcoming transfer window,\n"
+            "00:12–00:22 | but there is a problem.\n"
             "00:22–00:28 | and one name stands out."
         )
         self.custom_textbox.insert("1.0", placeholder_text)
@@ -513,15 +513,14 @@ class PauseTranscriberApp(ctk.CTk):
             txt_path = f"{base_name}_pause_transcript.txt"
             srt_path = f"{base_name}.srt"
 
-            # Custom format with blank line between segments:
+            # Custom format (separated by new line):
             # 00:00–00:04 | [transcribe text]
-            #
             # 00:04–00:12 | [transcribe text]
             custom_blocks = [
                 f"{seg['start_str']}–{seg['end_str']} | {seg['text']}"
                 for seg in continuous_segments
             ]
-            custom_content = "\n\n".join(custom_blocks) + "\n"
+            custom_content = "\n".join(custom_blocks) + "\n"
 
             # Continuous SRT Subtitle format
             srt_lines = []
