@@ -22,6 +22,7 @@ except (ImportError, Exception):
 
 from faster_whisper import WhisperModel
 from preview_generator import generate_interactive_preview
+from gender_detector import detect_gender_for_segments, analyze_audio_gender
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -76,7 +77,9 @@ class PauseTranscriberApp(ctk.CTk):
         self.is_transcribing = False
         self.generated_custom_text = ""
         self.generated_srt_text = ""
+        self.generated_gender_text = ""
         self.last_continuous_segments = []
+        self.last_overall_gender = None
         self.segment_card_widgets = []
         self.last_saved_dir = os.path.dirname(os.path.abspath(__file__))
 
@@ -243,15 +246,33 @@ class PauseTranscriberApp(ctk.CTk):
         self.device_combo.set("CPU (Fast INT8 - Highly Stable)")
         self.device_combo.pack(fill="x", padx=10, pady=(0, 12))
 
-        # Optional Web Preview Checkbox (Default: Off)
-        self.html_option_var = ctk.BooleanVar(value=False)
-        self.html_option_check = ctk.CTkCheckBox(
+        # Voice Gender Detection Options
+        gender_label = ctk.CTkLabel(
             left_panel,
-            text="Auto-export Web Preview (HTML)",
-            variable=self.html_option_var,
-            font=ctk.CTkFont(size=12)
+            text="Voice Gender Detection",
+            font=ctk.CTkFont(size=13, weight="bold")
         )
-        self.html_option_check.pack(anchor="w", padx=10, pady=(0, 16))
+        gender_label.pack(anchor="w", padx=10, pady=(6, 2))
+
+        self.detect_gender_var = ctk.BooleanVar(value=True)
+        self.detect_gender_check = ctk.CTkCheckBox(
+            left_panel,
+            text="Detect Voice Gender (Male / Female)",
+            variable=self.detect_gender_var,
+            font=ctk.CTkFont(size=12, weight="bold")
+        )
+        self.detect_gender_check.pack(anchor="w", padx=10, pady=(2, 6))
+
+        self.quick_gender_btn = ctk.CTkButton(
+            left_panel,
+            text="⚡ Quick Gender Check (1s)",
+            command=self._start_quick_gender_check,
+            font=ctk.CTkFont(size=12),
+            height=28,
+            fg_color="#334155",
+            hover_color="#475569"
+        )
+        self.quick_gender_btn.pack(fill="x", padx=10, pady=(0, 16))
 
         # Action Button
         self.transcribe_btn = ctk.CTkButton(
@@ -336,6 +357,7 @@ class PauseTranscriberApp(ctk.CTk):
         tab_sync = self.tabview.add("🎧 Live Sync Preview")
         tab_custom = self.tabview.add("📄 Custom Format (TXT)")
         tab_srt = self.tabview.add("🎬 SRT Subtitle")
+        tab_gender = self.tabview.add("👥 Gender Timeline (TXT)")
 
         # --- TAB 1: Live Interactive Sync Segment Cards ---
         self.sync_scroll_frame = ctk.CTkScrollableFrame(tab_sync, label_text="Click any segment or timestamp to listen and verify")
@@ -368,6 +390,19 @@ class PauseTranscriberApp(ctk.CTk):
         self.srt_textbox.pack(fill="both", expand=True, padx=5, pady=5)
         self.srt_textbox.insert("1.0", "SRT subtitle content will appear here...")
 
+        # --- TAB 4: Gender Timeline Textbox ---
+        self.gender_textbox = ctk.CTkTextbox(tab_gender, font=ctk.CTkFont(family="Consolas", size=13), wrap="none")
+        self.gender_textbox.pack(fill="both", expand=True, padx=5, pady=5)
+        placeholder_gender_text = (
+            "Male/Female gender timeline will appear here...\n\n"
+            "Format:\n"
+            "00:00–00:08 | Male\n"
+            "00:08–00:09 | Female\n"
+            "00:09–00:18 | Male\n"
+            "00:18–00:20 | Female"
+        )
+        self.gender_textbox.insert("1.0", placeholder_gender_text)
+
         # Action Buttons below preview
         btn_bar = ctk.CTkFrame(right_panel, fg_color="transparent")
         btn_bar.pack(fill="x", padx=10, pady=(0, 10))
@@ -376,7 +411,7 @@ class PauseTranscriberApp(ctk.CTk):
             btn_bar,
             text="📋 Copy Text",
             command=self._copy_to_clipboard,
-            width=100,
+            width=90,
             height=34
         )
         copy_btn.pack(side="left", padx=(0, 4))
@@ -385,7 +420,7 @@ class PauseTranscriberApp(ctk.CTk):
             btn_bar,
             text="💾 Save TXT",
             command=self._save_txt_file,
-            width=95,
+            width=88,
             height=34
         )
         save_txt_btn.pack(side="left", padx=4)
@@ -394,16 +429,27 @@ class PauseTranscriberApp(ctk.CTk):
             btn_bar,
             text="💾 Save SRT",
             command=self._save_srt_file,
-            width=95,
+            width=88,
             height=34
         )
         save_srt_btn.pack(side="left", padx=4)
+
+        save_gender_btn = ctk.CTkButton(
+            btn_bar,
+            text="👥 Save Gender TXT",
+            command=self._save_gender_txt_file,
+            width=135,
+            height=34,
+            fg_color="#4F46E5",
+            hover_color="#4338CA"
+        )
+        save_gender_btn.pack(side="left", padx=4)
 
         web_btn = ctk.CTkButton(
             btn_bar,
             text="🌐 Web Preview",
             command=self._open_sync_previewer,
-            width=115,
+            width=105,
             height=34,
             fg_color="#0D9488",
             hover_color="#0F766E"
@@ -414,7 +460,7 @@ class PauseTranscriberApp(ctk.CTk):
             btn_bar,
             text="📁 Open Folder",
             command=self._open_output_folder,
-            width=105,
+            width=95,
             height=34,
             fg_color="gray30",
             hover_color="gray40"
@@ -634,6 +680,27 @@ class PauseTranscriberApp(ctk.CTk):
             self.sync_empty_label.pack(pady=40)
             return
 
+        # Overall Voice Gender Summary Banner
+        if self.last_overall_gender and self.last_overall_gender.get("gender") in ["Male", "Female"]:
+            og = self.last_overall_gender
+            g_name = og["gender"]
+            icon = "👨" if g_name == "Male" else "👩"
+            conf = int(og.get("confidence", 0) * 100)
+            pitch = og.get("pitch_hz", 0)
+            banner_bg = ("#DBEAFE", "#1E3A8A") if g_name == "Male" else ("#FCE7F3", "#831843")
+            banner_text_color = ("#1E40AF", "#DBEAFE") if g_name == "Male" else ("#9D174D", "#FCE7F3")
+
+            banner = ctk.CTkFrame(self.sync_scroll_frame, fg_color=banner_bg, corner_radius=8)
+            banner.pack(fill="x", padx=6, pady=(4, 8))
+
+            banner_lbl = ctk.CTkLabel(
+                banner,
+                text=f"🎙️ Detected Voice: {icon} {g_name} ({conf}% confidence • {pitch} Hz)   |   Male Segments: {og.get('male_segments', 0)}   •   Female Segments: {og.get('female_segments', 0)}",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=banner_text_color
+            )
+            banner_lbl.pack(padx=12, pady=7)
+
         for idx, seg in enumerate(segments):
             start_sec = seg["start_sec"]
             end_sec = seg["end_sec"]
@@ -667,6 +734,26 @@ class PauseTranscriberApp(ctk.CTk):
             )
             play_seg_btn.pack(side="left")
 
+            gender = seg.get("gender")
+            if gender in ["Male", "Female"]:
+                g_icon = "👨" if gender == "Male" else "👩"
+                g_conf = int(seg.get("gender_confidence", 0) * 100)
+                g_pitch = seg.get("pitch_hz", 0)
+                g_bg = ("#BFDBFE", "#1E40AF") if gender == "Male" else ("#FBCFE8", "#9D174D")
+                g_fg = ("#1E3A8A", "#FFFFFF") if gender == "Male" else ("#831843", "#FFFFFF")
+
+                gender_badge = ctk.CTkLabel(
+                    top_row,
+                    text=f"{g_icon} {gender} ({g_conf}% | {g_pitch}Hz)",
+                    font=ctk.CTkFont(size=11, weight="bold"),
+                    fg_color=g_bg,
+                    text_color=g_fg,
+                    corner_radius=6,
+                    padx=7,
+                    pady=2
+                )
+                gender_badge.pack(side="left", padx=8)
+
             dur_label = ctk.CTkLabel(
                 top_row,
                 text=f"{duration}s duration",
@@ -688,6 +775,49 @@ class PauseTranscriberApp(ctk.CTk):
             self.segment_card_widgets.append(card)
 
     # ================= CONFIGURATION & TRANSCRIPTION =================
+    def _on_gender_toggle(self):
+        if self.detect_gender_var.get():
+            self.tag_subtitles_check.configure(state="normal")
+        else:
+            self.tag_subtitles_check.configure(state="disabled")
+
+    def _start_quick_gender_check(self):
+        if not self.selected_file_path:
+            messagebox.showwarning("No File", "Please select or drag-and-drop an audio/video file first!")
+            return
+
+        self.status_label.configure(text="Analyzing voice pitch & gender...")
+        self.quick_gender_btn.configure(state="disabled", text="⏳ Checking...")
+
+        def _worker():
+            try:
+                res = analyze_audio_gender(self.selected_file_path)
+                g = res["gender"]
+                c = int(res["confidence"] * 100)
+                p = res["pitch_hz"]
+                icon = "👨" if g == "Male" else ("👩" if g == "Female" else "❓")
+
+                def _done():
+                    self.quick_gender_btn.configure(state="normal", text="⚡ Quick Gender Check (1s)")
+                    status_text = f"Result: {icon} {g} ({c}% confidence, {p} Hz)"
+                    self.status_label.configure(text=status_text)
+                    messagebox.showinfo(
+                        "Voice Gender Analysis",
+                        f"Detected Voice: {icon} {g}\n\n"
+                        f"Confidence: {c}%\n"
+                        f"Median Pitch: {p} Hz\n"
+                        f"Voiced Speech Frames: {res.get('voiced_frames', 0)}"
+                    )
+                self.after(0, _done)
+            except Exception as e:
+                def _err():
+                    self.quick_gender_btn.configure(state="normal", text="⚡ Quick Gender Check (1s)")
+                    self.status_label.configure(text="Gender check failed")
+                    messagebox.showerror("Error", f"Failed to analyze voice:\n{e}")
+                self.after(0, _err)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _on_silence_slider_change(self, val):
         self.silence_slider_label.configure(text=f"Natural Silence Pause: {int(val)} ms")
 
@@ -854,20 +984,29 @@ class PauseTranscriberApp(ctk.CTk):
                 })
                 current_sec = end_sec
 
-            # Save automatically next to audio file
-            base_name = os.path.splitext(self.selected_file_path)[0]
-            txt_path = f"{base_name}_pause_transcript.txt"
-            srt_path = f"{base_name}.srt"
-            html_path = f"{base_name}_preview.html"
+            # 3. Detect Voice Gender (Male / Female) if option is enabled
+            overall_gender = None
+            if self.detect_gender_var.get():
+                self._update_status("Detecting voice gender (Male / Female)...")
+                try:
+                    continuous_segments, overall_gender = detect_gender_for_segments(
+                        self.selected_file_path, continuous_segments
+                    )
+                    self.last_overall_gender = overall_gender
+                except Exception as ge:
+                    print(f"Gender detection notice: {ge}")
+                    self.last_overall_gender = None
+            else:
+                self.last_overall_gender = None
 
-            # Custom format (separated by new line)
+            # 1. Custom General Format (separated by new line - no gender tags)
             custom_blocks = [
                 f"{seg['start_str']}–{seg['end_str']} | {seg['text']}"
                 for seg in continuous_segments
             ]
             custom_content = "\n".join(custom_blocks) + "\n"
 
-            # Continuous SRT Subtitle format
+            # 2. Continuous Clean SRT Subtitle format
             srt_lines = []
             for idx, seg in enumerate(continuous_segments, 1):
                 s_srt = format_timestamp_srt(seg["start_sec"])
@@ -875,24 +1014,22 @@ class PauseTranscriberApp(ctk.CTk):
                 srt_lines.append(f"{idx}\n{s_srt} --> {e_srt}\n{seg['text']}\n")
             srt_content = "\n".join(srt_lines)
 
-            with open(txt_path, "w", encoding="utf-8") as f:
-                f.write(custom_content)
+            # 3. Dedicated Male/Female Gender Timeline format
+            gender_blocks = []
+            for seg in continuous_segments:
+                g = seg.get("gender", "Unknown")
+                if g not in ["Male", "Female"]:
+                    g = "Unknown"
+                gender_blocks.append(f"{seg['start_str']}–{seg['end_str']} | {g}")
+            gender_content = "\n".join(gender_blocks) + "\n"
 
-            with open(srt_path, "w", encoding="utf-8") as f:
-                f.write(srt_content)
-
-            # Optional Web HTML preview generation
-            if self.html_option_var.get():
-                try:
-                    generate_interactive_preview(self.selected_file_path, continuous_segments, html_path)
-                except Exception as e:
-                    print(f"Notice: Preview generation failed: {e}")
-
+            # Store generated outputs in memory (no auto-export to disk)
             self.generated_custom_text = custom_content
             self.generated_srt_text = srt_content
+            self.generated_gender_text = gender_content
             self.last_continuous_segments = continuous_segments
 
-            success_msg = f"Done! {len(continuous_segments)} segments generated.\nSaved to: {os.path.basename(txt_path)}"
+            success_msg = f"Done! {len(continuous_segments)} segments transcribed successfully."
             self.after(0, self._on_transcription_complete, continuous_segments, success_msg)
 
         except Exception as e:
@@ -912,17 +1049,28 @@ class PauseTranscriberApp(ctk.CTk):
         self._render_sync_segment_cards(pause_segments)
         self.tabview.set("🎧 Live Sync Preview")
 
-        # 2. Update textboxes in Tab 2 & 3
+        # 2. Update textboxes in Tab 2, 3 & 4
         self.custom_textbox.delete("1.0", "end")
         self.custom_textbox.insert("1.0", self.generated_custom_text)
 
         self.srt_textbox.delete("1.0", "end")
         self.srt_textbox.insert("1.0", self.generated_srt_text)
 
+        self.gender_textbox.delete("1.0", "end")
+        self.gender_textbox.insert("1.0", self.generated_gender_text)
+
+        gender_info = ""
+        if self.last_overall_gender and self.last_overall_gender.get("gender") in ["Male", "Female"]:
+            og = self.last_overall_gender
+            icon = "👨" if og["gender"] == "Male" else "👩"
+            conf = int(og.get("confidence", 0) * 100)
+            pitch = og.get("pitch_hz", 0)
+            gender_info = f"\n🗣️ Speaker Gender: {icon} {og['gender']} ({conf}% confidence, {pitch} Hz)"
+
         msg = (
             f"Transcription Completed Successfully!\n\n"
-            f"{len(pause_segments)} continuous pause-based segments generated.\n\n"
-            f"💡 Click any segment button [▶ MM:SS] above to listen and verify immediately inside the app!"
+            f"{len(pause_segments)} continuous pause-based segments generated.{gender_info}\n\n"
+            f"💾 Use 'Save TXT', 'Save SRT', or 'Save Gender TXT' below to export your files manually."
         )
         messagebox.showinfo("Success", msg)
 
@@ -945,7 +1093,12 @@ class PauseTranscriberApp(ctk.CTk):
         if not os.path.exists(html_path):
             if self.last_continuous_segments:
                 try:
-                    generate_interactive_preview(self.selected_file_path, self.last_continuous_segments, html_path)
+                    generate_interactive_preview(
+                        self.selected_file_path,
+                        self.last_continuous_segments,
+                        html_path,
+                        overall_gender=self.last_overall_gender
+                    )
                 except Exception as e:
                     messagebox.showerror("Preview Error", f"Could not create preview file:\n{e}")
                     return
@@ -960,13 +1113,18 @@ class PauseTranscriberApp(ctk.CTk):
         active_tab = self.tabview.get()
         if "SRT" in active_tab:
             text_to_copy = self.srt_textbox.get("1.0", "end-1c")
+            tab_name = "SRT subtitle"
+        elif "Gender" in active_tab:
+            text_to_copy = self.gender_textbox.get("1.0", "end-1c")
+            tab_name = "Gender timeline"
         else:
             text_to_copy = self.custom_textbox.get("1.0", "end-1c")
+            tab_name = "Transcript"
 
         if text_to_copy.strip():
             self.clipboard_clear()
             self.clipboard_append(text_to_copy)
-            messagebox.showinfo("Copied", f"Transcript copied to clipboard!")
+            messagebox.showinfo("Copied", f"{tab_name} copied to clipboard!")
         else:
             messagebox.showwarning("Empty", "No text to copy!")
 
@@ -976,16 +1134,19 @@ class PauseTranscriberApp(ctk.CTk):
             messagebox.showwarning("Empty", "No content to save!")
             return
         initial_dir = self.last_saved_dir if self.last_saved_dir else os.getcwd()
+        base_name = os.path.splitext(os.path.basename(self.selected_file_path))[0] if self.selected_file_path else "transcript"
         path = filedialog.asksaveasfilename(
             initialdir=initial_dir,
+            initialfile=f"{base_name}_pause_transcript.txt",
             defaultextension=".txt",
-            filetypes=[("Text file", "*.txt")],
-            title="Save Pause Transcript As"
+            filetypes=[("Text file", "*.txt"), ("All Files", "*.*")],
+            title="Save General Pause Transcript As"
         )
         if path:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
-            messagebox.showinfo("Saved", f"File saved successfully to:\n{path}")
+            self.last_saved_dir = os.path.dirname(os.path.abspath(path))
+            messagebox.showinfo("Saved", f"General transcript file saved successfully to:\n{path}")
 
     def _save_srt_file(self):
         content = self.srt_textbox.get("1.0", "end-1c")
@@ -993,16 +1154,39 @@ class PauseTranscriberApp(ctk.CTk):
             messagebox.showwarning("Empty", "No content to save!")
             return
         initial_dir = self.last_saved_dir if self.last_saved_dir else os.getcwd()
+        base_name = os.path.splitext(os.path.basename(self.selected_file_path))[0] if self.selected_file_path else "subtitles"
         path = filedialog.asksaveasfilename(
             initialdir=initial_dir,
+            initialfile=f"{base_name}.srt",
             defaultextension=".srt",
-            filetypes=[("SubRip Subtitle", "*.srt")],
+            filetypes=[("SubRip Subtitle", "*.srt"), ("All Files", "*.*")],
             title="Save SRT Subtitle As"
         )
         if path:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
-            messagebox.showinfo("Saved", f"File saved successfully to:\n{path}")
+            self.last_saved_dir = os.path.dirname(os.path.abspath(path))
+            messagebox.showinfo("Saved", f"SRT file saved successfully to:\n{path}")
+
+    def _save_gender_txt_file(self):
+        content = self.gender_textbox.get("1.0", "end-1c")
+        if not content.strip():
+            messagebox.showwarning("Empty", "No gender timeline data to save!\nPlease transcribe an audio file with gender detection enabled first.")
+            return
+        initial_dir = self.last_saved_dir if self.last_saved_dir else os.getcwd()
+        base_name = os.path.splitext(os.path.basename(self.selected_file_path))[0] if self.selected_file_path else "gender_timeline"
+        path = filedialog.asksaveasfilename(
+            initialdir=initial_dir,
+            initialfile=f"{base_name}_gender.txt",
+            defaultextension=".txt",
+            filetypes=[("Text file", "*.txt"), ("All Files", "*.*")],
+            title="Save Male/Female Gender Timeline As"
+        )
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            self.last_saved_dir = os.path.dirname(os.path.abspath(path))
+            messagebox.showinfo("Saved", f"Gender timeline file saved successfully to:\n{path}")
 
     def _open_output_folder(self):
         folder = self.last_saved_dir if os.path.exists(self.last_saved_dir) else os.getcwd()

@@ -2,6 +2,7 @@
 faster-whisper>=1.2.0
 ctranslate2>=4.8.0
 av>=11.0.0,<14.0.0
+scipy>=1.18.0
 
 # GUI & Desktop Interface
 customtkinter>=6.0.0

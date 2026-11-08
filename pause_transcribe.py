@@ -9,6 +9,7 @@ import os
 import argparse
 from datetime import timedelta
 from preview_generator import generate_interactive_preview
+from gender_detector import detect_gender_for_segments
 
 
 def format_timestamp_short(seconds: float) -> str:
@@ -42,7 +43,8 @@ def transcribe_by_pause(
     min_pause: float = 0.22,
     punct_pause: float = 0.08,
     language: str = "en",
-    export_html: bool = False
+    export_html: bool = False,
+    detect_gender: bool = False
 ):
     try:
         from faster_whisper import WhisperModel
@@ -171,13 +173,24 @@ def transcribe_by_pause(
 
     print(f"[4/4] Generated {len(continuous_segments)} continuous pause-based segments.")
 
+    overall_gender = None
+    if detect_gender:
+        print("[*] Detecting speaker voice gender (Male / Female)...")
+        try:
+            continuous_segments, overall_gender = detect_gender_for_segments(audio_path, continuous_segments)
+            if overall_gender and overall_gender.get("gender") in ["Male", "Female"]:
+                print(f"Detected Speaker: {overall_gender['gender']} ({int(overall_gender['confidence']*100)}% confidence, {overall_gender['pitch_hz']} Hz)")
+        except Exception as ge:
+            print(f"Notice: Voice gender detection error: {ge}")
+
     # Save Outputs
     base_name = os.path.splitext(audio_path)[0]
     custom_txt_path = f"{base_name}_pause_transcript.txt"
     srt_path = f"{base_name}.srt"
+    gender_txt_path = f"{base_name}_gender.txt"
     html_preview_path = f"{base_name}_preview.html"
 
-    # 1. Custom format (separated by new line)
+    # 1. General custom format (clean pause transcript, no gender tags)
     custom_blocks = [
         f"{seg['start_str']}–{seg['end_str']} | {seg['text']}"
         for seg in continuous_segments
@@ -187,26 +200,41 @@ def transcribe_by_pause(
     with open(custom_txt_path, "w", encoding="utf-8") as f_custom:
         f_custom.write(custom_content)
 
-    # 2. Standard continuous SRT format
+    # 2. Standard continuous clean SRT format
     with open(srt_path, "w", encoding="utf-8") as f_srt:
         for idx, seg in enumerate(continuous_segments, 1):
             s_srt = format_timestamp_srt(seg["start_sec"])
             e_srt = format_timestamp_srt(seg["end_sec"])
             f_srt.write(f"{idx}\n{s_srt} --> {e_srt}\n{seg['text']}\n\n")
 
-    # 3. Optional Interactive HTML5 Synchronized Web Previewer
+    # 3. Dedicated Male/Female Gender Timeline format (if gender detection was enabled)
+    if detect_gender:
+        gender_blocks = []
+        for seg in continuous_segments:
+            g = seg.get("gender", "Unknown")
+            if g not in ["Male", "Female"]:
+                g = "Unknown"
+            gender_blocks.append(f"{seg['start_str']}–{seg['end_str']} | {g}")
+        gender_content = "\n".join(gender_blocks) + "\n"
+
+        with open(gender_txt_path, "w", encoding="utf-8") as f_gender:
+            f_gender.write(gender_content)
+
+    # 4. Optional Interactive HTML5 Synchronized Web Previewer
     if export_html:
         try:
-            generate_interactive_preview(audio_path, continuous_segments, html_preview_path)
+            generate_interactive_preview(audio_path, continuous_segments, html_preview_path, overall_gender=overall_gender)
         except Exception as e:
             print(f"Notice: Could not generate HTML preview ({e})")
 
     print(f"\n=======================================================")
     print(f"DONE! Files successfully generated:")
-    print(f"1. Custom Format (Continuous)  : {custom_txt_path}")
+    print(f"1. General Pause Transcript    : {custom_txt_path}")
     print(f"2. Subtitle File (SRT)         : {srt_path}")
+    if detect_gender:
+        print(f"3. Male/Female Gender Timeline : {gender_txt_path}")
     if export_html:
-        print(f"3. Interactive Web Preview     : {html_preview_path}")
+        print(f"4. Interactive Web Preview     : {html_preview_path}")
     print(f"=======================================================\n")
 
     # Preview
@@ -226,6 +254,7 @@ def main():
     parser.add_argument("--punct-pause", type=float, default=0.08, help="Punctuation break pause threshold in seconds (default: 0.08s = 80ms)")
     parser.add_argument("--language", default="en", help="Language code (en, bn, auto)")
     parser.add_argument("--html", action="store_true", default=False, help="Generate optional interactive HTML5 synchronized web previewer")
+    parser.add_argument("--gender", action="store_true", default=False, help="Detect speaker voice gender (Male / Female) per segment and tag transcript")
 
     args = parser.parse_args()
     transcribe_by_pause(
@@ -235,7 +264,8 @@ def main():
         min_pause=args.min_pause,
         punct_pause=args.punct_pause,
         language=args.language,
-        export_html=args.html
+        export_html=args.html,
+        detect_gender=args.gender
     )
 
 

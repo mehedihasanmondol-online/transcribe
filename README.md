@@ -6,11 +6,13 @@ An intelligent, offline audio/video transcription tool designed specifically for
 
 ## 🌟 Key Features
 * **Natural Pause-Based Segmentation**: Splits speech at clause breath pauses (default $\ge 220\text{ ms}$) and punctuation breaks (default $\ge 80\text{ ms}$).
-* **Dual Output Formats**:
-  * **Custom Voiceover Format**: `00:00–00:02 | Liverpool are preparing for another move,`
-  * **Standard SubRip (SRT)**: Compatible with Adobe Premiere Pro, CapCut, DaVinci Resolve, Final Cut Pro.
-* **Modern GUI**: Dark mode, file drag-and-drop, sensitivity sliders, multi-threaded (no UI freezing).
-* **100% Offline & Free**: Powered by Whisper and Silero VAD. Runs on both CPU (fast INT8) and GPU (NVIDIA CUDA).
+* **Voice Gender Detection (Male / Female)**: Intelligent acoustic fundamental frequency ($F_0$) pitch tracking to detect speaker gender for both the overall file and per-segment dialogues.
+* **On-Demand Manual Export**:
+  * **General Pause Transcript (TXT)**: Clean transcript without gender tags (`00:00–00:04 | Liverpool are preparing for another move,`).
+  * **Male/Female Gender Timeline (TXT)**: Dedicated export mapping gender per segment (`00:00–00:08 | Male`, `00:08–00:09 | Female`).
+  * **Standard SubRip (SRT)**: Clean subtitle file compatible with Premiere Pro, CapCut, DaVinci Resolve.
+* **Modern GUI & Interactive Sync Preview**: 4 preview tabs, file drag-and-drop, real-time playback synchronization, audio seek bar, 1-second quick gender check, and interactive HTML5 web previewer.
+* **100% Offline & Free**: Powered by Whisper, Silero VAD, and FFT autocorrelation. Runs fast on CPU (INT8) and GPU (NVIDIA CUDA).
 
 ---
 
@@ -77,11 +79,13 @@ python pause_transcribe.py "bangla_audio.mp3" --model base --language bn
 
 ```text
 ├── .gitignore                     # Production Git ignore rules
-├── requirements.txt               # Pinned dependencies (including PyAV & faster-whisper)
+├── requirements.txt               # Pinned dependencies (including PyAV, faster-whisper, scipy)
 ├── setup_environment.bat          # 1-click auto-installer for Windows
 ├── setup_environment.sh           # Setup script for Mac / Linux
 ├── gui_app.py                     # Modern CustomTkinter graphical desktop app
+├── gender_detector.py             # Acoustic pitch & speaker gender identification engine
 ├── pause_transcribe.py            # Core engine with word-level pause detection
+├── preview_generator.py           # HTML5 interactive audio-sync previewer
 ├── Start_Transcriber_UI.bat       # Launcher with console output
 ├── Start_Transcriber_UI_Silent.vbs# Silent launcher (no black CMD window)
 ├── Create_Desktop_Shortcut.bat    # Generates a Desktop shortcut icon

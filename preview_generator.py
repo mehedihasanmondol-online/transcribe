@@ -203,6 +203,34 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       border-color: var(--accent);
     }}
 
+    .gender-badge {{
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      white-space: nowrap;
+      user-select: none;
+    }}
+    .gender-badge.male {{
+      background: rgba(37, 99, 235, 0.22);
+      border: 1px solid #3b82f6;
+      color: #93c5fd;
+    }}
+    .gender-badge.female {{
+      background: rgba(219, 39, 119, 0.22);
+      border: 1px solid #ec4899;
+      color: #fbcfe8;
+    }}
+    .gender-badge.unknown {{
+      background: rgba(100, 116, 139, 0.2);
+      border: 1px solid #64748b;
+      color: #cbd5e1;
+    }}
+
     .text-content {{
       flex: 1;
       font-size: 1.05rem;
@@ -287,6 +315,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="stats-bar">
         <span><b>Segments:</b> {total_segments}</span>
         <span><b>Total Words:</b> {total_words}</span>
+        {overall_gender_stat}
         <span>💡 <i>Click any word or timestamp to jump directly to that moment.</i></span>
       </div>
     </header>
@@ -387,11 +416,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 def generate_interactive_preview(
     audio_path: str,
     continuous_segments: list,
-    output_html_path: str = None
+    output_html_path: str = None,
+    overall_gender: dict = None
 ) -> str:
     """
     Generates an HTML preview file that allows interactive audio playback
-    with real-time word-by-word highlighting and segment seeking.
+    with real-time word-by-word highlighting, segment seeking, and speaker gender tags.
     """
     if not output_html_path:
         base_name = os.path.splitext(audio_path)[0]
@@ -435,9 +465,22 @@ def generate_interactive_preview(
         # Fallback if no word breakdown
         text_inner = " ".join(words_html) if words_html else html.escape(seg["text"])
 
+        # Gender badge for segment
+        gender_badge_html = ""
+        gender = seg.get("gender")
+        if gender in ["Male", "Female"]:
+            icon = "👨" if gender == "Male" else "👩"
+            g_class = gender.lower()
+            conf = int(seg.get("gender_confidence", 0) * 100)
+            pitch = seg.get("pitch_hz", 0)
+            gender_badge_html = f'<span class="gender-badge {g_class}">{icon} {gender} <span style="opacity:0.75;font-weight:normal;font-size:0.72rem">({pitch}Hz)</span></span>'
+
         card_html = f"""
         <div class="segment-card" id="seg-{seg_idx}" data-start-sec="{start_sec}" data-end-sec="{end_sec}">
-          <button class="time-badge" onclick="seekTo({start_sec})">▶ {start_str}–{end_str}</button>
+          <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-start;">
+            <button class="time-badge" onclick="seekTo({start_sec})">▶ {start_str}–{end_str}</button>
+            {gender_badge_html}
+          </div>
           <div class="text-content">
             {text_inner}
           </div>
@@ -445,12 +488,22 @@ def generate_interactive_preview(
         """
         segment_cards.append(card_html)
 
+    overall_gender_stat = ""
+    if overall_gender and overall_gender.get("gender") in ["Male", "Female"]:
+        g = overall_gender["gender"]
+        icon = "👨" if g == "Male" else "👩"
+        g_cls = g.lower()
+        conf = int(overall_gender.get("confidence", 0) * 100)
+        pitch = overall_gender.get("pitch_hz", 0)
+        overall_gender_stat = f'<span><b>Speaker:</b> <span class="gender-badge {g_cls}">{icon} {g} ({conf}% | {pitch}Hz)</span></span>'
+
     rendered_html = HTML_TEMPLATE.format(
         title=os.path.basename(audio_path),
         filename=os.path.basename(audio_path),
         audio_src=audio_rel_src,
         total_segments=len(continuous_segments),
         total_words=total_words,
+        overall_gender_stat=overall_gender_stat,
         segment_cards_html="\n".join(segment_cards)
     )
 
