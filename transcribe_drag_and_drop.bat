@@ -17,7 +17,13 @@ echo ========================================================
 echo Input File: %~1
 echo.
 
-python "%~dp0pause_transcribe.py" "%~1" --min-pause 0.22 --punct-pause 0.08
+set "PYTHON_EXE=python"
+if exist "%~dp0.venv\Scripts\python.exe" (
+    set "PYTHON_EXE=%~dp0.venv\Scripts\python.exe"
+) else if exist "%~dp0venv\Scripts\python.exe" (
+    set "PYTHON_EXE=%~dp0venv\Scripts\python.exe"
+)
+"%PYTHON_EXE%" "%~dp0pause_transcribe.py" "%~1" --min-pause 0.22 --punct-pause 0.08
 
 echo.
 echo Process finished!
